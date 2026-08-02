@@ -24,7 +24,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "2.3.1"
+const version = "2.3.2"
 
 const defaultConfigPath = "/etc/h2speed/servers.json"
 const defaultCachePath = "/etc/h2speed/cache.json"
@@ -952,26 +952,33 @@ func printTable(results []Result, debug, useColor bool) {
 	for i, w := range widths {
 		parts[i] = strings.Repeat("─", w)
 	}
-	fmt.Printf("%s%s%s\n", ansi(useColor, "2"), strings.Join(parts, "─┼─"), ansi(useColor, "0"))
+	fmt.Printf("%s%s%s\n", ansi(useColor, "0;37"), strings.Join(parts, "─┼─"), ansi(useColor, "0"))
 
 	for _, row := range rows {
 		printStyledTableRow(columns, widths, func(i int) string { return row.cells[i] }, func(i int) string {
+			placeholder := row.cells[i] == "--"
 			switch i {
 			case 0:
 				return "1;97"
 			case 1:
+				if placeholder {
+					return "0;37"
+				}
 				return "1;33"
 			case 2:
+				if placeholder {
+					return "0;37"
+				}
 				return "1;92"
 			case 3:
-				return "1;94"
-			case 4:
-				if row.cells[i] == "N/A" || row.cells[i] == "--" {
-					return "2"
+				if placeholder {
+					return "0;37"
 				}
+				return "1;96"
+			case 4:
 				return "0;37"
 			case 5:
-				return "2"
+				return "0;37"
 			case 6:
 				switch row.status {
 				case "OK":
@@ -982,19 +989,43 @@ func printTable(results []Result, debug, useColor bool) {
 					return "1;33"
 				}
 			default:
-				return "2"
+				return "0;37"
 			}
 		}, useColor)
 		if row.sponsor != "" {
-			fmt.Printf("%s%s%s\n", ansi(useColor, "2"), padRight("└─ "+row.sponsor, widths[0]), ansi(useColor, "0"))
+			fmt.Printf("%s%s%s\n", ansi(useColor, "0;37"), padRight("└─ "+row.sponsor, widths[0]), ansi(useColor, "0"))
 		}
 	}
 
+	rateLimited, skippedByRateLimit := rateLimitSummary(results)
 	for _, r := range results {
-		if r.Err != nil {
-			fmt.Printf("%s└─%s %s%s:%s %s%s%s\n", ansi(useColor, "1;91"), ansi(useColor, "0"), ansi(useColor, "2"), r.Target.Name, ansi(useColor, "0"), ansi(useColor, "1;91"), resultErrorText(r, debug), ansi(useColor, "0"))
+		if r.Err == nil {
+			continue
+		}
+		if rateLimited && isRateLimitText(resultErrorText(r, true)) {
+			continue
+		}
+		fmt.Printf("%s└─%s %s%s:%s %s%s%s\n", ansi(useColor, "1;91"), ansi(useColor, "0"), ansi(useColor, "0;37"), r.Target.Name, ansi(useColor, "0"), ansi(useColor, "1;91"), resultErrorText(r, debug), ansi(useColor, "0"))
+	}
+	if rateLimited {
+		fmt.Printf("\n%s└─ Ookla đang giới hạn tạm thời; %d bài còn lại đã được bỏ qua.%s\n", ansi(useColor, "1;33"), skippedByRateLimit, ansi(useColor, "0"))
+	}
+}
+
+func rateLimitSummary(results []Result) (bool, int) {
+	triggered := false
+	skipped := 0
+	for _, r := range results {
+		if r.Err == nil || !isRateLimitText(resultErrorText(r, true)) {
+			continue
+		}
+		if r.Skipped {
+			skipped++
+		} else {
+			triggered = true
 		}
 	}
+	return triggered && skipped > 0, skipped
 }
 
 func printStyledTableRow(columns []tableColumn, widths []int, value func(int) string, color func(int) string, useColor bool) {

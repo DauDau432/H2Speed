@@ -160,3 +160,50 @@ exit 1
 		t.Fatalf("expected cached candidate, got %q", results[0].Candidate.Source)
 	}
 }
+
+func TestPrintTableCollapsesRateLimitErrors(t *testing.T) {
+	original := os.Stdout
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = writer
+
+	results := []Result{
+		{
+			Target:    Target{Name: "Viettel Việt Nam"},
+			Candidate: Candidate{Name: "Hue", Sponsor: "Viettel IDC"},
+			Err:       errors.New(rateLimitMessage),
+		},
+		{
+			Target:    Target{Name: "FPT Việt Nam"},
+			Candidate: Candidate{Name: "Da Nang", Sponsor: "FPT Telecom"},
+			Skipped:   true,
+			Err:       errors.New(rateLimitMessage),
+		},
+		{
+			Target:    Target{Name: "Singapore"},
+			Candidate: Candidate{Name: "Singapore", Sponsor: "Indonesia Comnets Plus"},
+			Skipped:   true,
+			Err:       errors.New(rateLimitMessage),
+		},
+	}
+	printTable(results, false, false)
+	_ = writer.Close()
+	os.Stdout = original
+
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(output)
+	if got := strings.Count(text, "Ookla đang giới hạn tạm thời"); got != 1 {
+		t.Fatalf("rate-limit message count = %d, want 1:\n%s", got, text)
+	}
+	if !strings.Contains(text, "2 bài còn lại đã được bỏ qua") {
+		t.Fatalf("collapsed rate-limit summary missing: %s", text)
+	}
+	if strings.Contains(text, "└─ Viettel Việt Nam:") || strings.Contains(text, "└─ FPT Việt Nam:") {
+		t.Fatalf("per-target rate-limit details were not suppressed: %s", text)
+	}
+}

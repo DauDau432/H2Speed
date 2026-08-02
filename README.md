@@ -1,4 +1,4 @@
-# H2Speed 2.3.1
+# H2Speed 2.3.2
 
 Công cụ Go đo tốc độ nhiều tuyến bằng Ookla Speedtest CLI. H2Speed tự chọn máy chủ phù hợp với vị trí VPS, kiểm tra TCP nhẹ trước, dùng cache cho các lần chạy sau và chỉ chạy download/upload tuần tự để tránh tranh băng thông.
 

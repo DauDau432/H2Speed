@@ -346,7 +346,7 @@ install_config
 verify_installation
 
 INSTALLED_VERSION="$($INSTALL_DIR/h2speed --version 2>/dev/null | awk 'NR==1 {print $2}')"
-[[ -n "$INSTALLED_VERSION" ]] || INSTALLED_VERSION="2.3.1"
+[[ -n "$INSTALLED_VERSION" ]] || INSTALLED_VERSION="2.3.2"
 
 # Chỉ bật màu khi stdout là terminal và người dùng không đặt NO_COLOR.
 if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
