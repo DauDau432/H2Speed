@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,7 +24,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "2.3.0"
+const version = "2.3.1"
 
 const defaultConfigPath = "/etc/h2speed/servers.json"
 const defaultCachePath = "/etc/h2speed/cache.json"
@@ -78,6 +79,7 @@ type Candidate struct {
 	Sponsor  string
 	Country  string
 	CC       string
+	Host     string
 	Distance float64
 	Source   string
 }
@@ -111,6 +113,7 @@ type CacheEntry struct {
 	Sponsor   string    `json:"sponsor,omitempty"`
 	Country   string    `json:"country,omitempty"`
 	CC        string    `json:"cc,omitempty"`
+	Host      string    `json:"host,omitempty"`
 	Distance  float64   `json:"distance,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -233,7 +236,7 @@ func main() {
 	}
 	config := flag.String("config", configDefault, "đường dẫn file JSON danh sách điểm đo")
 	testTimeout := flag.Duration("timeout", 2*time.Minute, "timeout cho mỗi bài Speedtest")
-	probeTimeout := flag.Duration("probe-timeout", 18*time.Second, "timeout kiểm tra một máy chủ")
+	probeTimeout := flag.Duration("probe-timeout", 4*time.Second, "timeout kiểm tra kết nối TCP tới một máy chủ")
 	discoveryTimeout := flag.Duration("discovery-timeout", 12*time.Second, "timeout tìm máy chủ gần nhất")
 	pause := flag.Duration("pause", time.Second, "thời gian nghỉ giữa hai bài Speedtest")
 	csvOutput := flag.Bool("csv", false, "xuất CSV; tiến trình vẫn hiển thị ở stderr")
@@ -242,6 +245,7 @@ func main() {
 	debug := flag.Bool("debug", false, "hiện ID máy chủ và thông tin kỹ thuật")
 	noColor := flag.Bool("no-color", false, "tắt màu ANSI")
 	noCache := flag.Bool("no-cache", false, "không dùng cache máy chủ")
+	noClear := flag.Bool("no-clear", false, "không xóa màn hình khi bắt đầu")
 	cachePath := flag.String("cache", defaultCachePath, "đường dẫn cache máy chủ")
 	selfUpdate := flag.Bool("update", false, "cập nhật H2Speed từ GitHub rồi thoát")
 	flag.Parse()
@@ -276,6 +280,10 @@ func main() {
 	}
 	if err := verifyOoklaCLI(speedtestPath); err != nil {
 		fatal(err)
+	}
+
+	if !*noClear && !*csvOutput {
+		clearScreen(os.Stdout)
 	}
 
 	started := time.Now()
@@ -439,10 +447,10 @@ func runSequential(binary string, targets []Target, disc *discovery, cache Serve
 		// Cache được thử trước khi gọi API. Nếu còn hoạt động, H2Speed bỏ qua toàn bộ bước dò máy chủ.
 		if useCache {
 			if entry, ok := cache.Servers[target.Name]; ok && entry.ID > 0 {
-				cached := Candidate{ID: entry.ID, Name: entry.Name, Sponsor: entry.Sponsor, Country: entry.Country, CC: entry.CC, Distance: entry.Distance, Source: "cache"}
+				cached := Candidate{ID: entry.ID, Name: entry.Name, Sponsor: entry.Sponsor, Country: entry.Country, CC: entry.CC, Host: entry.Host, Distance: entry.Distance, Source: "cache"}
 				tried[cached.ID] = true
 				sp.Update(fmt.Sprintf("[%d/%d] Đang kiểm tra cache %s - %s", i+1, len(targets), target.Name, candidateDisplayLabel(cached)))
-				if err := probeServer(binary, cached.ID, probeTimeout); err == nil {
+				if err := probeServer(cached, probeTimeout); err == nil {
 					selected = cached
 				} else {
 					probeErrors = append(probeErrors, fmt.Sprintf("ID %d: %s", cached.ID, shortError(err)))
@@ -472,7 +480,7 @@ func runSequential(binary string, targets []Target, disc *discovery, cache Serve
 			for n, candidate := range candidates {
 				label := candidateDisplayLabel(candidate)
 				sp.Update(fmt.Sprintf("[%d/%d] Đang kiểm tra %s [%d/%d] - %s", i+1, len(targets), target.Name, n+1, len(candidates), label))
-				err := probeServer(binary, candidate.ID, probeTimeout)
+				err := probeServer(candidate, probeTimeout)
 				if err == nil {
 					selected = candidate
 					break
@@ -495,10 +503,6 @@ func runSequential(binary string, targets []Target, disc *discovery, cache Serve
 		if selected.Distance >= 1 {
 			extra = fmt.Sprintf(", cách khoảng %.0f km", selected.Distance)
 		}
-		cache.Servers[target.Name] = CacheEntry{ID: selected.ID, Name: selected.Name, Sponsor: selected.Sponsor, Country: selected.Country, CC: selected.CC, Distance: selected.Distance, UpdatedAt: time.Now()}
-		if useCache {
-			_ = saveServerCache(cachePath, cache)
-		}
 		selectedText := candidateDisplayLabel(selected)
 		if debug {
 			selectedText = candidateWithID(selected)
@@ -516,7 +520,25 @@ func runSequential(binary string, targets []Target, disc *discovery, cache Serve
 
 		if result.Err != nil {
 			sp.Stop(fmt.Sprintf("%s[LỖI]%s %s%s%s %s- %s%s", ansi(useColor, "1;91"), ansi(useColor, "0"), ansi(useColor, "1;97"), target.Name, ansi(useColor, "0"), ansi(useColor, "2"), shortResultError(result, debug), ansi(useColor, "0")))
+			if useCache && !isRateLimitText(resultErrorText(result, true)) {
+				delete(cache.Servers, target.Name)
+				_ = saveServerCache(cachePath, cache)
+			}
+			if isRateLimitText(resultErrorText(result, true)) {
+				for _, remainingIndex := range available[position+1:] {
+					results[remainingIndex] = Result{
+						Index: remainingIndex, Target: targets[remainingIndex], Candidate: results[remainingIndex].Candidate,
+						Skipped: true, Err: errors.New(rateLimitMessage),
+					}
+				}
+				fmt.Fprintf(progress, "%sDừng các bài còn lại để tránh gửi thêm yêu cầu tới Ookla.%s\n", ansi(useColor, "1;33"), ansi(useColor, "0"))
+				break
+			}
 		} else {
+			if useCache {
+				cache.Servers[target.Name] = CacheEntry{ID: candidate.ID, Name: result.ActualName, Sponsor: result.ActualSponsor, Country: candidate.Country, CC: candidate.CC, Host: candidate.Host, Distance: candidate.Distance, UpdatedAt: time.Now()}
+				_ = saveServerCache(cachePath, cache)
+			}
 			sp.Stop(fmt.Sprintf("%s[OK]%s %s%s%s %s-%s %sPing %.2f ms%s | %sDown %.2f Mbps%s | %sUp %.2f Mbps%s", ansi(useColor, "1;92"), ansi(useColor, "0"), ansi(useColor, "1;97"), target.Name, ansi(useColor, "0"), ansi(useColor, "2"), ansi(useColor, "0"), ansi(useColor, "1;33"), result.PingMS, ansi(useColor, "0"), ansi(useColor, "1;92"), result.DownMbps, ansi(useColor, "0"), ansi(useColor, "1;94"), result.UpMbps, ansi(useColor, "0")))
 		}
 
@@ -543,7 +565,7 @@ func buildCandidates(target Target, disc *discovery) ([]Candidate, error) {
 			}
 			candidates = append(candidates, Candidate{
 				ID: server.ID, Name: server.Name, Sponsor: server.Sponsor,
-				Country: server.Country, CC: server.CC, Distance: server.Distance, Source: "api",
+				Country: server.Country, CC: server.CC, Host: server.Host, Distance: server.Distance, Source: "api",
 			})
 		}
 		sort.SliceStable(candidates, func(i, j int) bool {
@@ -709,82 +731,31 @@ func (d *discovery) fetchClosestCLI() ([]ServerInfo, error) {
 	return servers, nil
 }
 
-// probeServer chỉ xác nhận thành công khi Ookla hoàn tất phép đo Idle Latency.
-// Nhờ vậy trường hợp hiện tên server nhưng sau đó Network unreachable vẫn bị loại.
-func probeServer(binary string, serverID int, timeout time.Duration) error {
+// probeServer dùng kết nối TCP nhẹ tới host Ookla thay vì chạy thêm một bài Speedtest.
+// Cách này tránh tiêu tốn hạn mức request trước khi bắt đầu bài đo thật.
+func probeServer(candidate Candidate, timeout time.Duration) error {
+	host := strings.TrimSpace(candidate.Host)
+	if host == "" {
+		// ID dự phòng cũ có thể không kèm host. Bài đo thật sẽ xác nhận sau.
+		return nil
+	}
+	if _, _, err := net.SplitHostPort(host); err != nil {
+		if strings.Count(host, ":") == 0 {
+			host = net.JoinHostPort(host, "8080")
+		}
+	}
+	if timeout > 5*time.Second {
+		timeout = 5 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-
-	cmd := exec.CommandContext(ctx, binary,
-		"--accept-license", "--accept-gdpr",
-		"--progress=no", "--selection-details",
-		"--server-id="+strconv.Itoa(serverID),
-	)
-
-	stdout, err := cmd.StdoutPipe()
+	dialer := net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", host)
 	if err != nil {
-		return err
+		return fmt.Errorf("không kết nối được %s: %w", host, err)
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-
-	found := make(chan struct{})
-	waitDone := make(chan error, 1)
-	var foundOnce sync.Once
-	var scanWG sync.WaitGroup
-	var logMu sync.Mutex
-	logs := make([]string, 0, 20)
-
-	scan := func(r io.Reader) {
-		defer scanWG.Done()
-		scanner := bufio.NewScanner(r)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			logMu.Lock()
-			if len(logs) < 20 {
-				logs = append(logs, line)
-			}
-			logMu.Unlock()
-
-			if strings.HasPrefix(strings.ToLower(line), "idle latency:") {
-				foundOnce.Do(func() { close(found) })
-			}
-		}
-	}
-
-	scanWG.Add(2)
-	go scan(stdout)
-	go scan(stderr)
-	go func() { waitDone <- cmd.Wait() }()
-
-	select {
-	case <-found:
-		cancel()
-		<-waitDone
-		scanWG.Wait()
-		return nil
-	case err := <-waitDone:
-		scanWG.Wait()
-		if ctx.Err() == context.DeadlineExceeded {
-			return fmt.Errorf("quá thời gian %s", timeout)
-		}
-		if err == nil {
-			return errors.New("CLI không xác nhận được Idle Latency")
-		}
-		return probeError(err, logs)
-	case <-ctx.Done():
-		<-waitDone
-		scanWG.Wait()
-		return fmt.Errorf("quá thời gian %s", timeout)
-	}
+	_ = conn.Close()
+	return nil
 }
 
 func probeError(err error, logs []string) error {
@@ -1158,6 +1129,8 @@ func cleanSpeedtestError(raw string) string {
 		lower := strings.ToLower(cleaned)
 		score := 0
 		switch {
+		case strings.Contains(lower, "limit reached") || strings.Contains(lower, "too many requests"):
+			score = 110
 		case strings.Contains(lower, "timeout occurred in connect"):
 			score = 100
 		case strings.Contains(lower, "network unreachable"):
@@ -1179,6 +1152,8 @@ func cleanSpeedtestError(raw string) string {
 
 	lower := strings.ToLower(best)
 	switch {
+	case strings.Contains(lower, "limit reached") || strings.Contains(lower, "too many requests"):
+		return rateLimitMessage
 	case strings.Contains(lower, "timeout occurred in connect"):
 		return "Không thể kết nối máy chủ (timeout)"
 	case strings.Contains(lower, "network unreachable"):
@@ -1191,6 +1166,13 @@ func cleanSpeedtestError(raw string) string {
 		return "Không nhận được dữ liệu từ máy chủ"
 	}
 	return truncateRunes(cleanErrorPrefix(best), 160)
+}
+
+const rateLimitMessage = "Ookla đang giới hạn tạm thời; vui lòng chờ vài phút rồi thử lại"
+
+func isRateLimitText(value string) bool {
+	lower := strings.ToLower(value)
+	return strings.Contains(lower, "limit reached") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "đang giới hạn tạm thời")
 }
 
 func cleanErrorPrefix(value string) string {
@@ -1274,6 +1256,13 @@ func candidateLabel(candidate Candidate) string {
 	return fmt.Sprintf("ID %d", candidate.ID)
 }
 
+func clearScreen(writer io.Writer) {
+	if !isTerminalWriter(writer) || strings.TrimSpace(os.Getenv("NO_CLEAR")) != "" {
+		return
+	}
+	fmt.Fprint(writer, "\033[2J\033[H")
+}
+
 func ansi(enabled bool, code string) string {
 	if !enabled {
 		return ""
@@ -1338,14 +1327,33 @@ func parseJSONFloat(raw json.RawMessage) float64 {
 }
 
 func mergeServers(groups ...[]ServerInfo) []ServerInfo {
-	seen := make(map[int]bool)
+	positions := make(map[int]int)
 	var out []ServerInfo
 	for _, group := range groups {
 		for _, server := range group {
-			if server.ID <= 0 || seen[server.ID] {
+			if server.ID <= 0 {
 				continue
 			}
-			seen[server.ID] = true
+			if pos, ok := positions[server.ID]; ok {
+				existing := &out[pos]
+				if existing.Host == "" {
+					existing.Host = server.Host
+				}
+				if existing.Name == "" {
+					existing.Name = server.Name
+				}
+				if existing.Sponsor == "" {
+					existing.Sponsor = server.Sponsor
+				}
+				if existing.Country == "" {
+					existing.Country = server.Country
+				}
+				if existing.CC == "" {
+					existing.CC = server.CC
+				}
+				continue
+			}
+			positions[server.ID] = len(out)
 			out = append(out, server)
 		}
 	}

@@ -84,6 +84,23 @@ func TestPrintTableUsesTreeAndFriendlyError(t *testing.T) {
 	}
 }
 
+func TestCleanSpeedtestErrorRateLimit(t *testing.T) {
+	for _, raw := range []string{
+		"[error] Limit reached:",
+		"Speedtest CLI. Too many requests received.",
+	} {
+		if got := cleanSpeedtestError(raw); got != rateLimitMessage {
+			t.Fatalf("cleanSpeedtestError(%q) = %q, want %q", raw, got, rateLimitMessage)
+		}
+	}
+}
+
+func TestProbeServerWithoutHostDoesNotRunSpeedtest(t *testing.T) {
+	if err := probeServer(Candidate{ID: 123}, time.Second); err != nil {
+		t.Fatalf("hostless fallback probe should defer to real test: %v", err)
+	}
+}
+
 func TestRunSelfUpdateFromOverrideURL(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root because production update requires root")

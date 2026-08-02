@@ -1,6 +1,6 @@
-# H2Speed 2.3
+# H2Speed 2.3.1
 
-Công cụ Go đo tốc độ nhiều tuyến bằng Ookla Speedtest CLI. H2Speed tự chọn máy chủ phù hợp với vị trí VPS, kiểm tra khả dụng trước, dùng cache cho các lần chạy sau và chỉ chạy download/upload tuần tự để tránh tranh băng thông.
+Công cụ Go đo tốc độ nhiều tuyến bằng Ookla Speedtest CLI. H2Speed tự chọn máy chủ phù hợp với vị trí VPS, kiểm tra TCP nhẹ trước, dùng cache cho các lần chạy sau và chỉ chạy download/upload tuần tự để tránh tranh băng thông.
 
 ## Cài đặt hoặc cập nhật
 
@@ -34,7 +34,7 @@ Bộ cài dùng chung cho máy mới và máy đã cài:
 ## Cơ chế đo
 
 1. Đọc máy chủ đã chọn từ `/etc/h2speed/cache.json`.
-2. Kiểm tra máy cached trước; nếu còn hoạt động thì dùng ngay.
+2. Kiểm tra TCP nhẹ tới máy cached; không chạy thêm Speedtest ở bước chọn máy.
 3. Nếu cache lỗi, lấy danh sách máy chủ gần VPS bằng Ookla CLI và API Speedtest.
 4. Với Viettel và FPT Việt Nam, ưu tiên máy gần vị trí VPS.
 5. Với Singapore, Đài Loan, Hong Kong, Nhật Bản và Mỹ, tìm máy gần tọa độ khu vực cần đo.
@@ -96,6 +96,19 @@ Không dùng cache trong lần chạy hiện tại:
 h2speed --no-cache
 ```
 
+Không xóa màn hình khi bắt đầu:
+
+```bash
+h2speed --no-clear
+```
+
+Có thể đặt biến môi trường cho cả bộ cài và chương trình:
+
+```bash
+NO_CLEAR=1 h2speed
+NO_CLEAR=1 bash <(curl -Ls https://raw.githubusercontent.com/DauDau432/H2Speed/main/install.sh)
+```
+
 Tắt màu ANSI:
 
 ```bash
@@ -124,11 +137,15 @@ h2speed --config /duong-dan/servers.json
 
 ```bash
 h2speed \
-  --probe-timeout 18s \
+  --probe-timeout 4s \
   --discovery-timeout 12s \
   --timeout 2m \
   --pause 1s
 ```
+
+## Giới hạn yêu cầu của Ookla
+
+Bước chọn máy chủ dùng kết nối TCP nhẹ, không gọi một bài Speedtest phụ cho từng ứng viên. Nếu Ookla vẫn trả `Limit reached` hoặc `Too many requests`, H2Speed dừng các bài còn lại để tránh gửi thêm yêu cầu và hiển thị thông báo chờ rồi chạy lại.
 
 ## Cấu hình
 

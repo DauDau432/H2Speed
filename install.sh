@@ -54,6 +54,12 @@ run_quiet() {
   "$@" >>"$LOG_FILE" 2>&1
 }
 
+clear_screen() {
+  if [[ -t 1 && -z "${NO_CLEAR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+    printf '\033[2J\033[H'
+  fi
+}
+
 show_installing() {
   if [[ "$INSTALL_MESSAGE_SHOWN" -eq 0 ]]; then
     printf 'Đang cài đặt hoặc cập nhật H2Speed...\n'
@@ -63,6 +69,7 @@ show_installing() {
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] || fail "Hãy chạy bằng root hoặc sudo."
 umask 022
+clear_screen
 show_installing
 
 have_ca_certificates() {
@@ -339,7 +346,7 @@ install_config
 verify_installation
 
 INSTALLED_VERSION="$($INSTALL_DIR/h2speed --version 2>/dev/null | awk 'NR==1 {print $2}')"
-[[ -n "$INSTALLED_VERSION" ]] || INSTALLED_VERSION="2.3.0"
+[[ -n "$INSTALLED_VERSION" ]] || INSTALLED_VERSION="2.3.1"
 
 # Chỉ bật màu khi stdout là terminal và người dùng không đặt NO_COLOR.
 if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
