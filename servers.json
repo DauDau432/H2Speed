@@ -1,0 +1,63 @@
+[
+  {
+    "name": "Viettel Việt Nam",
+    "auto_nearest": true,
+    "country_code": "VN",
+    "sponsors": ["Viettel"],
+    "max_candidates": 8,
+    "server_ids": [54811, 59917, 59919, 59916, 59934, 59935, 59932, 9903]
+  },
+  {
+    "name": "FPT Việt Nam",
+    "auto_nearest": true,
+    "country_code": "VN",
+    "sponsors": ["FPT"],
+    "max_candidates": 8,
+    "server_ids": [2552, 44677, 2515]
+  },
+  {
+    "name": "Singapore",
+    "auto_nearest": true,
+    "country_code": "SG",
+    "latitude": 1.3521,
+    "longitude": 103.8198,
+    "max_candidates": 6,
+    "server_ids": [5935]
+  },
+  {
+    "name": "Đài Loan - Taipei",
+    "auto_nearest": true,
+    "country_code": "TW",
+    "latitude": 25.0330,
+    "longitude": 121.5654,
+    "max_candidates": 6,
+    "server_ids": [18445]
+  },
+  {
+    "name": "Hong Kong",
+    "auto_nearest": true,
+    "country_code": "HK",
+    "latitude": 22.3193,
+    "longitude": 114.1694,
+    "max_candidates": 6,
+    "server_ids": [22126]
+  },
+  {
+    "name": "Nhật Bản - Tokyo",
+    "auto_nearest": true,
+    "country_code": "JP",
+    "latitude": 35.6762,
+    "longitude": 139.6503,
+    "max_candidates": 6,
+    "server_ids": [50467]
+  },
+  {
+    "name": "Mỹ - Los Angeles",
+    "auto_nearest": true,
+    "country_code": "US",
+    "latitude": 34.0522,
+    "longitude": -118.2437,
+    "max_candidates": 6,
+    "server_ids": [5905]
+  }
+]
