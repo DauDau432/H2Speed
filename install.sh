@@ -338,7 +338,9 @@ install_h2speed
 install_config
 verify_installation
 
-printf '\nCài đặt hoàn tất.\n'
+printf '\n==========================================\n'
+printf '              H2Speed 2.2.0\n'
+printf '==========================================\n\n'
 printf 'Phụ thuộc hệ thống : %s\n' "$DEP_STATUS"
 printf 'Ookla Speedtest CLI: %s\n' "$SPEEDTEST_STATUS"
 printf 'H2Speed             : %s\n' "$H2_STATUS"

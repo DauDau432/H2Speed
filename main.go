@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -22,9 +23,10 @@ import (
 	"unicode/utf8"
 )
 
-const version = "2.1.0"
+const version = "2.2.0"
 
 const defaultConfigPath = "/etc/h2speed/servers.json"
+const defaultCachePath = "/etc/h2speed/cache.json"
 
 const serverAPI = "https://www.speedtest.net/api/js/servers?engine=js&https_functional=true&limit=100"
 
@@ -100,6 +102,21 @@ type SpeedtestJSON struct {
 	Result struct {
 		URL string `json:"url"`
 	} `json:"result"`
+}
+
+type CacheEntry struct {
+	ID        int       `json:"id"`
+	Name      string    `json:"name,omitempty"`
+	Sponsor   string    `json:"sponsor,omitempty"`
+	Country   string    `json:"country,omitempty"`
+	CC        string    `json:"cc,omitempty"`
+	Distance  float64   `json:"distance,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type ServerCache struct {
+	Version int                   `json:"version"`
+	Servers map[string]CacheEntry `json:"servers"`
 }
 
 type Result struct {
@@ -218,6 +235,10 @@ func main() {
 	csvOutput := flag.Bool("csv", false, "xuất CSV; tiến trình vẫn hiển thị ở stderr")
 	list := flag.Bool("list", false, "in cấu hình điểm đo rồi thoát")
 	showVersion := flag.Bool("version", false, "in phiên bản rồi thoát")
+	debug := flag.Bool("debug", false, "hiện ID máy chủ và thông tin kỹ thuật")
+	noColor := flag.Bool("no-color", false, "tắt màu ANSI")
+	noCache := flag.Bool("no-cache", false, "không dùng cache máy chủ")
+	cachePath := flag.String("cache", defaultCachePath, "đường dẫn cache máy chủ")
 	flag.Parse()
 
 	if *showVersion {
@@ -248,17 +269,19 @@ func main() {
 
 	started := time.Now()
 	progress := io.Writer(os.Stderr)
-	fmt.Fprintf(progress, "H2Speed %s - tự chọn máy gần, kiểm tra trước và test tuần tự\n\n", version)
+	useColor := !*noColor && isTerminalWriter(progress)
+	fmt.Fprintf(progress, "%sH2Speed %s%s - tự chọn máy gần, kiểm tra trước và test tuần tự\n\n", ansi(useColor, "1;96"), version, ansi(useColor, "0"))
 
 	disc := newDiscovery(speedtestPath, *discoveryTimeout)
-	results := runSequential(speedtestPath, targets, disc, *probeTimeout, *testTimeout, *pause, progress)
+	cache := loadServerCache(*cachePath)
+	results := runSequential(speedtestPath, targets, disc, cache, *cachePath, !*noCache, *debug, useColor, *probeTimeout, *testTimeout, *pause, progress)
 	if *csvOutput {
 		printCSV(results)
 	} else {
 		fmt.Println()
-		printTable(results)
+		printTable(results, *debug, useColor)
 	}
-	fmt.Fprintf(progress, "\nTổng thời gian: %s\n", time.Since(started).Round(time.Millisecond))
+	fmt.Fprintf(progress, "\n%sTổng thời gian:%s %s\n", ansi(useColor, "2"), ansi(useColor, "0"), formatDurationVI(time.Since(started)))
 }
 
 func floatPtr(v float64) *float64 { return &v }
@@ -348,7 +371,7 @@ func newDiscovery(binary string, timeout time.Duration) *discovery {
 	}
 }
 
-func runSequential(binary string, targets []Target, disc *discovery, probeTimeout, testTimeout, pause time.Duration, progress io.Writer) []Result {
+func runSequential(binary string, targets []Target, disc *discovery, cache ServerCache, cachePath string, useCache, debug, useColor bool, probeTimeout, testTimeout, pause time.Duration, progress io.Writer) []Result {
 	results := make([]Result, len(targets))
 	available := make([]int, 0, len(targets))
 
@@ -358,6 +381,13 @@ func runSequential(binary string, targets []Target, disc *discovery, probeTimeou
 		started := time.Now()
 
 		candidates, discoveryErr := buildCandidates(target, disc)
+		if useCache {
+			if entry, ok := cache.Servers[target.Name]; ok && entry.ID > 0 {
+				cached := Candidate{ID: entry.ID, Name: entry.Name, Sponsor: entry.Sponsor, Country: entry.Country, CC: entry.CC, Distance: entry.Distance, Source: "cache"}
+				candidates = append([]Candidate{cached}, candidates...)
+				candidates = uniqueCandidates(candidates)
+			}
+		}
 		if len(candidates) == 0 {
 			results[i] = Result{Index: i, Target: target, Skipped: true, Err: combineErrors(errors.New("không tìm thấy ID ứng viên"), discoveryErr)}
 			sp.Stop(fmt.Sprintf("[BỎ QUA] %s - không có máy chủ phù hợp", target.Name))
@@ -391,7 +421,15 @@ func runSequential(binary string, targets []Target, disc *discovery, probeTimeou
 		if selected.Distance >= 1 {
 			extra = fmt.Sprintf(", cách khoảng %.0f km", selected.Distance)
 		}
-		sp.Stop(fmt.Sprintf("[OK]      %s -> %s%s (%s)", target.Name, candidateWithID(selected), extra, elapsed))
+		cache.Servers[target.Name] = CacheEntry{ID: selected.ID, Name: selected.Name, Sponsor: selected.Sponsor, Country: selected.Country, CC: selected.CC, Distance: selected.Distance, UpdatedAt: time.Now()}
+		if useCache {
+			_ = saveServerCache(cachePath, cache)
+		}
+		selectedText := candidateLabel(selected)
+		if debug {
+			selectedText = candidateWithID(selected)
+		}
+		sp.Stop(fmt.Sprintf("%s[OK]%s %s -> %s%s %s(%s)%s", ansi(useColor, "1;92"), ansi(useColor, "0"), target.Name, selectedText, extra, ansi(useColor, "2"), elapsed, ansi(useColor, "0")))
 	}
 
 	fmt.Fprintf(progress, "\nCó %d/%d điểm đo sẵn sàng. Bắt đầu Speedtest tuần tự:\n", len(available), len(targets))
@@ -403,9 +441,9 @@ func runSequential(binary string, targets []Target, disc *discovery, probeTimeou
 		results[index] = result
 
 		if result.Err != nil {
-			sp.Stop(fmt.Sprintf("[LỖI]    %s - %s", target.Name, shortError(result.Err)))
+			sp.Stop(fmt.Sprintf("%s[LỖI]%s %s - %s", ansi(useColor, "1;91"), ansi(useColor, "0"), target.Name, shortError(result.Err)))
 		} else {
-			sp.Stop(fmt.Sprintf("[OK]      %s - Ping %.2f ms | Down %.2f Mbps | Up %.2f Mbps", target.Name, result.PingMS, result.DownMbps, result.UpMbps))
+			sp.Stop(fmt.Sprintf("%s[OK]%s %s - %sPing %.2f ms%s | %sDown %.2f Mbps%s | %sUp %.2f Mbps%s", ansi(useColor, "1;92"), ansi(useColor, "0"), target.Name, ansi(useColor, "1"), result.PingMS, ansi(useColor, "0"), ansi(useColor, "1;96"), result.DownMbps, ansi(useColor, "0"), ansi(useColor, "1;96"), result.UpMbps, ansi(useColor, "0")))
 		}
 
 		if position < len(available)-1 && pause > 0 {
@@ -795,99 +833,79 @@ type tableColumn struct {
 	right  bool
 }
 
-func printTable(results []Result) {
-	columns := []tableColumn{
-		{header: "ĐIỂM ĐO"},
-		{header: "MÁY CHỦ ĐƯỢC CHỌN"},
-		{header: "ID", right: true},
-		{header: "PING", right: true},
-		{header: "JITTER", right: true},
-		{header: "DOWNLOAD", right: true},
-		{header: "UPLOAD", right: true},
-		{header: "LOSS", right: true},
-		{header: "TRẠNG THÁI"},
+func printTable(results []Result, debug, useColor bool) {
+	columns := []tableColumn{{header: "ĐIỂM ĐO"}, {header: "PING", right: true}, {header: "DOWNLOAD", right: true}, {header: "UPLOAD", right: true}, {header: "LOSS", right: true}, {header: "SERVER"}, {header: "TRẠNG THÁI"}}
+	if debug {
+		columns = append(columns, tableColumn{header: "ID", right: true}, tableColumn{header: "JITTER", right: true})
 	}
-
-	rows := make([][]string, 0, len(results))
+	rows := make([][]string, 0, len(results)*2)
 	for _, r := range results {
-		id := "--"
-		if r.Candidate.ID > 0 {
-			id = strconv.Itoa(r.Candidate.ID)
+		server := r.ActualServer
+		if server == "" {
+			server = candidateLabel(r.Candidate)
 		}
-		if r.ActualID > 0 {
-			id = strconv.Itoa(r.ActualID)
-		}
-		server := candidateLabel(r.Candidate)
-		if r.ActualServer != "" {
-			server = r.ActualServer
-		}
-		if server == "ID 0" || server == "" {
-			server = "--"
-		}
-
+		server = serverSponsorOnly(server)
+		status := "OK"
+		ping, down, up, loss := "--", "--", "--", "--"
 		if r.Err != nil {
-			status := "LỖI"
 			if r.Skipped {
 				status = "BỎ QUA"
+			} else {
+				status = "LỖI"
 			}
-			rows = append(rows, []string{r.Target.Name, server, id, "--", "--", "--", "--", "--", status})
-			continue
+		} else {
+			ping = fmt.Sprintf("%.2f ms", r.PingMS)
+			down = fmt.Sprintf("%.2f Mbps", r.DownMbps)
+			up = fmt.Sprintf("%.2f Mbps", r.UpMbps)
+			loss = "N/A"
+			if r.PacketLoss != nil {
+				loss = fmt.Sprintf("%.2f%%", *r.PacketLoss)
+			}
 		}
-
-		loss := "N/A"
-		if r.PacketLoss != nil {
-			loss = fmt.Sprintf("%.2f%%", *r.PacketLoss)
+		row := []string{r.Target.Name, ping, down, up, loss, server, status}
+		if debug {
+			id := r.ActualID
+			if id == 0 {
+				id = r.Candidate.ID
+			}
+			row = append(row, strconv.Itoa(id), fmt.Sprintf("%.2f ms", r.JitterMS))
 		}
-		rows = append(rows, []string{
-			r.Target.Name,
-			server,
-			id,
-			fmt.Sprintf("%.2f ms", r.PingMS),
-			fmt.Sprintf("%.2f ms", r.JitterMS),
-			fmt.Sprintf("%.2f Mbps", r.DownMbps),
-			fmt.Sprintf("%.2f Mbps", r.UpMbps),
-			loss,
-			"OK",
-		})
+		rows = append(rows, row)
 	}
-
 	widths := make([]int, len(columns))
-	for i, column := range columns {
-		widths[i] = displayWidth(column.header)
+	for i, c := range columns {
+		widths[i] = displayWidth(c.header)
 	}
 	for _, row := range rows {
-		for i, value := range row {
-			if w := displayWidth(value); w > widths[i] {
+		for i, v := range row {
+			if w := displayWidth(v); w > widths[i] {
 				widths[i] = w
 			}
 		}
 	}
-
 	printTableRow(columns, widths, func(i int) string { return columns[i].header })
 	parts := make([]string, len(widths))
-	for i, width := range widths {
-		parts[i] = strings.Repeat("-", width)
+	for i, w := range widths {
+		parts[i] = strings.Repeat("─", w)
 	}
-	fmt.Println(strings.Join(parts, "-+-"))
+	fmt.Println(strings.Join(parts, "─┼─"))
 	for _, row := range rows {
 		printTableRow(columns, widths, func(i int) string { return row[i] })
+		fmt.Printf("%s└─ %s%s\n", strings.Repeat(" ", widths[0]+3), ansi(useColor, "2"), row[5]+ansi(useColor, "0"))
 	}
-
-	hasErrors := false
 	for _, r := range results {
 		if r.Err != nil {
-			hasErrors = true
-			break
+			fmt.Printf("%s- %s: %s%s\n", ansi(useColor, "2"), r.Target.Name, oneLine(r.Err.Error()), ansi(useColor, "0"))
 		}
 	}
-	if hasErrors {
-		fmt.Println("\nChi tiết lỗi:")
-		for _, r := range results {
-			if r.Err != nil {
-				fmt.Printf("- %s: %s\n", r.Target.Name, oneLine(r.Err.Error()))
-			}
-		}
+}
+
+func serverSponsorOnly(value string) string {
+	value = strings.TrimSpace(value)
+	if i := strings.Index(value, " - "); i > 0 {
+		return strings.TrimSpace(value[:i])
 	}
+	return value
 }
 
 func printTableRow(columns []tableColumn, widths []int, value func(int) string) {
@@ -956,6 +974,57 @@ func candidateLabel(candidate Candidate) string {
 		return strings.Join(parts, " - ")
 	}
 	return fmt.Sprintf("ID %d", candidate.ID)
+}
+
+func ansi(enabled bool, code string) string {
+	if !enabled {
+		return ""
+	}
+	return "\033[" + code + "m"
+}
+
+func formatDurationVI(d time.Duration) string {
+	d = d.Round(time.Second)
+	total := int(d.Seconds())
+	if total < 0 {
+		total = 0
+	}
+	m := total / 60
+	sec := total % 60
+	if m > 0 {
+		return fmt.Sprintf("%d phút %d giây", m, sec)
+	}
+	return fmt.Sprintf("%d giây", sec)
+}
+
+func loadServerCache(path string) ServerCache {
+	c := ServerCache{Version: 1, Servers: map[string]CacheEntry{}}
+	b, err := os.ReadFile(path)
+	if err == nil {
+		_ = json.Unmarshal(b, &c)
+	}
+	if c.Servers == nil {
+		c.Servers = map[string]CacheEntry{}
+	}
+	return c
+}
+
+func saveServerCache(path string, c ServerCache) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err = os.WriteFile(tmp, append(b, '\n'), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func parseJSONInt(raw json.RawMessage) int {

@@ -1,4 +1,4 @@
-# H2Speed 2.1
+# H2Speed 2.2
 
 Công cụ Go đo tốc độ nhiều tuyến bằng Ookla Speedtest CLI. Chương trình tự chọn máy chủ phù hợp với vị trí VPS, kiểm tra khả dụng trước và chỉ chạy download/upload tuần tự trên các máy hoạt động.
 
@@ -35,6 +35,7 @@ Cùng một lệnh cài đặt được dùng cho cả máy mới và máy đã 
 5. ID lỗi được bỏ qua và chuyển sang ứng viên dự phòng.
 6. Chạy download/upload lần lượt để các bài đo không tranh băng thông.
 7. In bảng kết quả căn thẳng cột.
+8. Lưu máy chủ đã chọn vào `/etc/h2speed/cache.json`; lần sau ưu tiên cache và chỉ dò lại khi máy cached lỗi.
 
 VPS Hà Nội thường chọn máy phía Bắc; VPS TP.HCM thường chọn máy phía Nam. Không cần dùng cấu hình riêng cho từng vùng.
 
@@ -152,3 +153,12 @@ sha256sum bin/h2speed-linux-* servers.json > SHA256SUMS
 ## Lưu ý giấy phép
 
 H2Speed gọi Ookla Speedtest CLI. Cần đọc và tuân thủ điều khoản sử dụng của Ookla, đặc biệt khi dùng cho mục đích thương mại hoặc phân phối cho bên thứ ba.
+
+
+## Cache và giao diện 2.2
+
+- Cache mặc định: `/etc/h2speed/cache.json`.
+- Bỏ cache cho một lần chạy: `h2speed -no-cache`.
+- Xem ID và jitter: `h2speed -debug`.
+- Tắt màu ANSI: `h2speed -no-color`.
+- Thời gian tổng được hiển thị dạng `3 phút 49 giây`.
