@@ -338,11 +338,55 @@ install_h2speed
 install_config
 verify_installation
 
-printf '\n==========================================\n'
-printf '              H2Speed 2.2.0\n'
-printf '==========================================\n\n'
-printf 'Phụ thuộc hệ thống : %s\n' "$DEP_STATUS"
-printf 'Ookla Speedtest CLI: %s\n' "$SPEEDTEST_STATUS"
-printf 'H2Speed             : %s\n' "$H2_STATUS"
-printf 'Cấu hình            : %s\n' "$CONFIG_STATUS"
-printf '\nChạy kiểm tra bằng lệnh:\n\n  h2speed\n\n'
+# Chỉ bật màu khi stdout là terminal và người dùng không đặt NO_COLOR.
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_DIM=$'\033[2m'
+  C_GREEN=$'\033[1;32m'
+  C_YELLOW=$'\033[1;33m'
+  C_CYAN=$'\033[1;36m'
+  C_WHITE=$'\033[1;37m'
+else
+  C_RESET=''
+  C_BOLD=''
+  C_DIM=''
+  C_GREEN=''
+  C_YELLOW=''
+  C_CYAN=''
+  C_WHITE=''
+fi
+
+status_color() {
+  local status="$1"
+  case "$status" in
+    *"cập nhật"*|*"cài mới"*|*"ghi đè"*) printf '%s' "$C_YELLOW" ;;
+    *"giữ cấu hình riêng"*)                   printf '%s' "$C_YELLOW" ;;
+    *)                                        printf '%s' "$C_GREEN" ;;
+  esac
+}
+
+print_status() {
+  local label="$1"
+  local status="$2"
+  local color
+  color="$(status_color "$status")"
+
+  printf '%s✔%s  %s%-22s%s %s%s%s\n' \
+    "$C_GREEN" "$C_RESET" \
+    "$C_DIM" "$label" "$C_RESET" \
+    "$color" "$status" "$C_RESET"
+}
+
+printf '\n%s==========================================%s\n' "$C_DIM" "$C_RESET"
+printf '              %s%sH2Speed 2.2.0%s\n' "$C_CYAN" "$C_BOLD" "$C_RESET"
+printf '%s==========================================%s\n\n' "$C_DIM" "$C_RESET"
+
+print_status 'Phụ thuộc hệ thống' "$DEP_STATUS"
+print_status 'Speedtest CLI'       "$SPEEDTEST_STATUS"
+print_status 'H2Speed'             "$H2_STATUS"
+print_status 'Cấu hình'            "$CONFIG_STATUS"
+
+printf '\n%sChạy kiểm tra:%s\n\n' "$C_DIM" "$C_RESET"
+printf '    %s%sh2speed%s\n\n' "$C_WHITE" "$C_BOLD" "$C_RESET"
+printf '%s==========================================%s\n' "$C_DIM" "$C_RESET"
