@@ -324,7 +324,7 @@ install_config() {
 verify_installation() {
   is_ookla_cli "$INSTALL_DIR/speedtest" || fail "Không xác minh được Ookla Speedtest CLI."
   [[ -x "$INSTALL_DIR/h2speed" ]] || fail "Không tìm thấy H2Speed sau cài đặt."
-  "$INSTALL_DIR/h2speed" -version >>"$LOG_FILE" 2>&1
+  "$INSTALL_DIR/h2speed" --version >>"$LOG_FILE" 2>&1
 }
 
 install_dependencies
@@ -337,6 +337,9 @@ install_speedtest
 install_h2speed
 install_config
 verify_installation
+
+INSTALLED_VERSION="$($INSTALL_DIR/h2speed --version 2>/dev/null | awk 'NR==1 {print $2}')"
+[[ -n "$INSTALLED_VERSION" ]] || INSTALLED_VERSION="2.3.0"
 
 # Chỉ bật màu khi stdout là terminal và người dùng không đặt NO_COLOR.
 if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
@@ -369,24 +372,35 @@ status_color() {
 print_status() {
   local label="$1"
   local status="$2"
+  local padded_label=""
   local color
   color="$(status_color "$status")"
 
-  printf '%s✔%s  %s%-22s%s %s%s%s\n' \
+  case "$label" in
+    'Phụ thuộc hệ thống') padded_label='Phụ thuộc hệ thống' ;;
+    'Speedtest CLI')      padded_label='Speedtest CLI     ' ;;
+    'H2Speed')            padded_label='H2Speed           ' ;;
+    'Cấu hình')           padded_label='Cấu hình          ' ;;
+    *)                    padded_label="$label" ;;
+  esac
+
+  printf '%s✔%s  %s%s%s : %s%s%s\n' \
     "$C_GREEN" "$C_RESET" \
-    "$C_DIM" "$label" "$C_RESET" \
+    "$C_DIM" "$padded_label" "$C_RESET" \
     "$color" "$status" "$C_RESET"
 }
 
 printf '\n%s==========================================%s\n' "$C_DIM" "$C_RESET"
-printf '              %s%sH2Speed 2.2.0%s\n' "$C_CYAN" "$C_BOLD" "$C_RESET"
+printf '              %s%sH2Speed %s%s\n' "$C_CYAN" "$C_BOLD" "$INSTALLED_VERSION" "$C_RESET"
 printf '%s==========================================%s\n\n' "$C_DIM" "$C_RESET"
 
-print_status 'Phụ thuộc hệ thống'  "$DEP_STATUS"
+print_status 'Phụ thuộc hệ thống' "$DEP_STATUS"
 print_status 'Speedtest CLI'       "$SPEEDTEST_STATUS"
 print_status 'H2Speed'             "$H2_STATUS"
 print_status 'Cấu hình'            "$CONFIG_STATUS"
 
 printf '\n%sChạy kiểm tra:%s\n\n' "$C_DIM" "$C_RESET"
 printf '    %s%sh2speed%s\n\n' "$C_WHITE" "$C_BOLD" "$C_RESET"
+printf '%sCập nhật:%s\n\n' "$C_DIM" "$C_RESET"
+printf '    %s%sh2speed --update%s\n\n' "$C_WHITE" "$C_BOLD" "$C_RESET"
 printf '%s==========================================%s\n' "$C_DIM" "$C_RESET"

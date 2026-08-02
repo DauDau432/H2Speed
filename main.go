@@ -23,10 +23,11 @@ import (
 	"unicode/utf8"
 )
 
-const version = "2.2.0"
+const version = "2.3.0"
 
 const defaultConfigPath = "/etc/h2speed/servers.json"
 const defaultCachePath = "/etc/h2speed/cache.json"
+const installerURL = "https://raw.githubusercontent.com/DauDau432/H2Speed/main/install.sh"
 
 const serverAPI = "https://www.speedtest.net/api/js/servers?engine=js&https_functional=true&limit=100"
 
@@ -120,20 +121,23 @@ type ServerCache struct {
 }
 
 type Result struct {
-	Index        int
-	Target       Target
-	Candidate    Candidate
-	ActualID     int
-	ActualServer string
-	PingMS       float64
-	JitterMS     float64
-	DownMbps     float64
-	UpMbps       float64
-	PacketLoss   *float64
-	URL          string
-	Duration     time.Duration
-	Skipped      bool
-	Err          error
+	Index         int
+	Target        Target
+	Candidate     Candidate
+	ActualID      int
+	ActualServer  string
+	ActualName    string
+	ActualSponsor string
+	RawError      string
+	PingMS        float64
+	JitterMS      float64
+	DownMbps      float64
+	UpMbps        float64
+	PacketLoss    *float64
+	URL           string
+	Duration      time.Duration
+	Skipped       bool
+	Err           error
 }
 
 type spinner struct {
@@ -239,10 +243,17 @@ func main() {
 	noColor := flag.Bool("no-color", false, "tắt màu ANSI")
 	noCache := flag.Bool("no-cache", false, "không dùng cache máy chủ")
 	cachePath := flag.String("cache", defaultCachePath, "đường dẫn cache máy chủ")
+	selfUpdate := flag.Bool("update", false, "cập nhật H2Speed từ GitHub rồi thoát")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("H2Speed %s\n", version)
+		return
+	}
+	if *selfUpdate {
+		if err := runSelfUpdate(); err != nil {
+			fatal(err)
+		}
 		return
 	}
 
@@ -270,7 +281,7 @@ func main() {
 	started := time.Now()
 	progress := io.Writer(os.Stderr)
 	useColor := !*noColor && isTerminalWriter(progress)
-	fmt.Fprintf(progress, "%sH2Speed %s%s - tự chọn máy gần, kiểm tra trước và test tuần tự\n\n", ansi(useColor, "1;96"), version, ansi(useColor, "0"))
+	fmt.Fprintf(progress, "%sH2Speed %s%s %s- tự chọn máy gần, kiểm tra trước và test tuần tự%s\n\n", ansi(useColor, "1;96"), version, ansi(useColor, "0"), ansi(useColor, "2"), ansi(useColor, "0"))
 
 	disc := newDiscovery(speedtestPath, *discoveryTimeout)
 	cache := loadServerCache(*cachePath)
@@ -281,7 +292,47 @@ func main() {
 		fmt.Println()
 		printTable(results, *debug, useColor)
 	}
-	fmt.Fprintf(progress, "\n%sTổng thời gian:%s %s\n", ansi(useColor, "2"), ansi(useColor, "0"), formatDurationVI(time.Since(started)))
+	fmt.Fprintf(progress, "\n%sTổng thời gian:%s %s%s%s\n", ansi(useColor, "2"), ansi(useColor, "0"), ansi(useColor, "1;96"), formatDurationVI(time.Since(started)), ansi(useColor, "0"))
+}
+
+func runSelfUpdate() error {
+	if os.Geteuid() != 0 {
+		return errors.New("hãy chạy: sudo h2speed --update")
+	}
+	updateURL := strings.TrimSpace(os.Getenv("H2_INSTALLER_URL"))
+	if updateURL == "" {
+		updateURL = installerURL
+	}
+	client := &http.Client{Timeout: 2 * time.Minute}
+	req, err := http.NewRequest(http.MethodGet, updateURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "H2Speed/"+version)
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("không tải được bộ cập nhật: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GitHub trả HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	if err != nil {
+		return fmt.Errorf("không đọc được bộ cập nhật: %w", err)
+	}
+	if len(body) == 0 {
+		return errors.New("bộ cập nhật rỗng")
+	}
+	cmd := exec.Command("bash", "-s", "--")
+	cmd.Stdin = bytes.NewReader(body)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = os.Environ()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("cập nhật thất bại: %w", err)
+	}
+	return nil
 }
 
 func floatPtr(v float64) *float64 { return &v }
@@ -380,38 +431,61 @@ func runSequential(binary string, targets []Target, disc *discovery, cache Serve
 		sp := startSpinner(progress, fmt.Sprintf("[%d/%d] Đang tìm %s", i+1, len(targets), target.Name))
 		started := time.Now()
 
-		candidates, discoveryErr := buildCandidates(target, disc)
+		var selected Candidate
+		var discoveryErr error
+		var probeErrors []string
+		tried := make(map[int]bool)
+
+		// Cache được thử trước khi gọi API. Nếu còn hoạt động, H2Speed bỏ qua toàn bộ bước dò máy chủ.
 		if useCache {
 			if entry, ok := cache.Servers[target.Name]; ok && entry.ID > 0 {
 				cached := Candidate{ID: entry.ID, Name: entry.Name, Sponsor: entry.Sponsor, Country: entry.Country, CC: entry.CC, Distance: entry.Distance, Source: "cache"}
-				candidates = append([]Candidate{cached}, candidates...)
-				candidates = uniqueCandidates(candidates)
+				tried[cached.ID] = true
+				sp.Update(fmt.Sprintf("[%d/%d] Đang kiểm tra cache %s - %s", i+1, len(targets), target.Name, candidateDisplayLabel(cached)))
+				if err := probeServer(binary, cached.ID, probeTimeout); err == nil {
+					selected = cached
+				} else {
+					probeErrors = append(probeErrors, fmt.Sprintf("ID %d: %s", cached.ID, shortError(err)))
+					delete(cache.Servers, target.Name)
+					_ = saveServerCache(cachePath, cache)
+				}
 			}
-		}
-		if len(candidates) == 0 {
-			results[i] = Result{Index: i, Target: target, Skipped: true, Err: combineErrors(errors.New("không tìm thấy ID ứng viên"), discoveryErr)}
-			sp.Stop(fmt.Sprintf("[BỎ QUA] %s - không có máy chủ phù hợp", target.Name))
-			continue
 		}
 
-		var selected Candidate
-		var probeErrors []string
-		for n, candidate := range candidates {
-			label := candidateLabel(candidate)
-			sp.Update(fmt.Sprintf("[%d/%d] Đang kiểm tra %s [%d/%d] - %s", i+1, len(targets), target.Name, n+1, len(candidates), label))
-			err := probeServer(binary, candidate.ID, probeTimeout)
-			if err == nil {
-				selected = candidate
-				break
+		if selected.ID == 0 {
+			candidates, err := buildCandidates(target, disc)
+			discoveryErr = err
+			filtered := make([]Candidate, 0, len(candidates))
+			for _, candidate := range candidates {
+				if !tried[candidate.ID] {
+					filtered = append(filtered, candidate)
+				}
 			}
-			probeErrors = append(probeErrors, fmt.Sprintf("ID %d: %s", candidate.ID, shortError(err)))
+			candidates = filtered
+
+			if len(candidates) == 0 {
+				results[i] = Result{Index: i, Target: target, Skipped: true, Err: combineErrors(errors.New("không tìm thấy ID ứng viên"), discoveryErr)}
+				sp.Stop(fmt.Sprintf("%s[BỎ QUA]%s %s%s%s %s- không có máy chủ phù hợp%s", ansi(useColor, "1;33"), ansi(useColor, "0"), ansi(useColor, "1;97"), target.Name, ansi(useColor, "0"), ansi(useColor, "2"), ansi(useColor, "0")))
+				continue
+			}
+
+			for n, candidate := range candidates {
+				label := candidateDisplayLabel(candidate)
+				sp.Update(fmt.Sprintf("[%d/%d] Đang kiểm tra %s [%d/%d] - %s", i+1, len(targets), target.Name, n+1, len(candidates), label))
+				err := probeServer(binary, candidate.ID, probeTimeout)
+				if err == nil {
+					selected = candidate
+					break
+				}
+				probeErrors = append(probeErrors, fmt.Sprintf("ID %d: %s", candidate.ID, shortError(err)))
+			}
 		}
 
 		elapsed := time.Since(started).Round(time.Millisecond)
 		if selected.ID == 0 {
 			err := errors.New(strings.Join(probeErrors, "; "))
 			results[i] = Result{Index: i, Target: target, Skipped: true, Err: combineErrors(err, discoveryErr)}
-			sp.Stop(fmt.Sprintf("[BỎ QUA] %s - không máy nào phản hồi (%s)", target.Name, elapsed))
+			sp.Stop(fmt.Sprintf("%s[BỎ QUA]%s %s%s%s %s- không máy nào phản hồi (%s)%s", ansi(useColor, "1;33"), ansi(useColor, "0"), ansi(useColor, "1;97"), target.Name, ansi(useColor, "0"), ansi(useColor, "2"), elapsed, ansi(useColor, "0")))
 			continue
 		}
 
@@ -425,25 +499,25 @@ func runSequential(binary string, targets []Target, disc *discovery, cache Serve
 		if useCache {
 			_ = saveServerCache(cachePath, cache)
 		}
-		selectedText := candidateLabel(selected)
+		selectedText := candidateDisplayLabel(selected)
 		if debug {
 			selectedText = candidateWithID(selected)
 		}
-		sp.Stop(fmt.Sprintf("%s[OK]%s %s -> %s%s %s(%s)%s", ansi(useColor, "1;92"), ansi(useColor, "0"), target.Name, selectedText, extra, ansi(useColor, "2"), elapsed, ansi(useColor, "0")))
+		sp.Stop(fmt.Sprintf("%s[OK]%s %s%s%s %s->%s %s%s%s%s %s(%s)%s", ansi(useColor, "1;92"), ansi(useColor, "0"), ansi(useColor, "1;97"), target.Name, ansi(useColor, "0"), ansi(useColor, "2"), ansi(useColor, "0"), ansi(useColor, "1;96"), selectedText, ansi(useColor, "0"), extra, ansi(useColor, "2"), elapsed, ansi(useColor, "0")))
 	}
 
-	fmt.Fprintf(progress, "\nCó %d/%d điểm đo sẵn sàng. Bắt đầu Speedtest tuần tự:\n", len(available), len(targets))
+	fmt.Fprintf(progress, "\nCó %s%d/%d%s điểm đo sẵn sàng. %sBắt đầu Speedtest tuần tự:%s\n", ansi(useColor, "1;96"), len(available), len(targets), ansi(useColor, "0"), ansi(useColor, "2"), ansi(useColor, "0"))
 	for position, index := range available {
 		target := targets[index]
 		candidate := results[index].Candidate
-		sp := startSpinner(progress, fmt.Sprintf("[%d/%d] Đang test %s - %s", position+1, len(available), target.Name, candidateLabel(candidate)))
+		sp := startSpinner(progress, fmt.Sprintf("[%d/%d] Đang test %s - %s", position+1, len(available), target.Name, candidateDisplayLabel(candidate)))
 		result := runOne(binary, index, target, candidate, testTimeout)
 		results[index] = result
 
 		if result.Err != nil {
-			sp.Stop(fmt.Sprintf("%s[LỖI]%s %s - %s", ansi(useColor, "1;91"), ansi(useColor, "0"), target.Name, shortError(result.Err)))
+			sp.Stop(fmt.Sprintf("%s[LỖI]%s %s%s%s %s- %s%s", ansi(useColor, "1;91"), ansi(useColor, "0"), ansi(useColor, "1;97"), target.Name, ansi(useColor, "0"), ansi(useColor, "2"), shortResultError(result, debug), ansi(useColor, "0")))
 		} else {
-			sp.Stop(fmt.Sprintf("%s[OK]%s %s - %sPing %.2f ms%s | %sDown %.2f Mbps%s | %sUp %.2f Mbps%s", ansi(useColor, "1;92"), ansi(useColor, "0"), target.Name, ansi(useColor, "1"), result.PingMS, ansi(useColor, "0"), ansi(useColor, "1;96"), result.DownMbps, ansi(useColor, "0"), ansi(useColor, "1;96"), result.UpMbps, ansi(useColor, "0")))
+			sp.Stop(fmt.Sprintf("%s[OK]%s %s%s%s %s-%s %sPing %.2f ms%s | %sDown %.2f Mbps%s | %sUp %.2f Mbps%s", ansi(useColor, "1;92"), ansi(useColor, "0"), ansi(useColor, "1;97"), target.Name, ansi(useColor, "0"), ansi(useColor, "2"), ansi(useColor, "0"), ansi(useColor, "1;33"), result.PingMS, ansi(useColor, "0"), ansi(useColor, "1;92"), result.DownMbps, ansi(useColor, "0"), ansi(useColor, "1;94"), result.UpMbps, ansi(useColor, "0")))
 		}
 
 		if position < len(available)-1 && pause > 0 {
@@ -745,21 +819,25 @@ func runOne(binary string, index int, target Target, candidate Candidate, timeou
 		return r
 	}
 	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
+		raw := strings.TrimSpace(strings.TrimSpace(stderr.String()) + "\n" + strings.TrimSpace(stdout.String()))
+		if raw == "" {
+			raw = err.Error()
 		}
-		r.Err = errors.New(oneLine(msg))
+		r.RawError = oneLine(raw)
+		r.Err = errors.New(cleanSpeedtestError(raw))
 		return r
 	}
 
 	var raw SpeedtestJSON
 	if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
-		r.Err = fmt.Errorf("không đọc được JSON: %w", err)
+		r.RawError = oneLine(stdout.String())
+		r.Err = fmt.Errorf("không đọc được kết quả Speedtest")
 		return r
 	}
 
 	r.ActualID = raw.Server.ID
+	r.ActualName = strings.TrimSpace(raw.Server.Name)
+	r.ActualSponsor = strings.TrimSpace(raw.Server.Sponsor)
 	r.ActualServer = strings.TrimSpace(strings.TrimSpace(raw.Server.Sponsor) + " - " + strings.TrimSpace(raw.Server.Name))
 	r.ActualServer = strings.Trim(r.ActualServer, " -")
 	r.PingMS = raw.Ping.Latency
@@ -838,13 +916,13 @@ func printTable(results []Result, debug, useColor bool) {
 	if debug {
 		columns = append(columns, tableColumn{header: "ID", right: true}, tableColumn{header: "JITTER", right: true})
 	}
-	rows := make([][]string, 0, len(results)*2)
+	type displayRow struct {
+		cells   []string
+		sponsor string
+		status  string
+	}
+	rows := make([]displayRow, 0, len(results))
 	for _, r := range results {
-		server := r.ActualServer
-		if server == "" {
-			server = candidateLabel(r.Candidate)
-		}
-		server = serverSponsorOnly(server)
 		status := "OK"
 		ping, down, up, loss := "--", "--", "--", "--"
 		if r.Err != nil {
@@ -862,42 +940,104 @@ func printTable(results []Result, debug, useColor bool) {
 				loss = fmt.Sprintf("%.2f%%", *r.PacketLoss)
 			}
 		}
-		row := []string{r.Target.Name, ping, down, up, loss, server, status}
+		serverName := resultServerName(r)
+		if serverName == "" {
+			serverName = "--"
+		}
+		row := []string{r.Target.Name, ping, down, up, loss, serverName, status}
 		if debug {
 			id := r.ActualID
 			if id == 0 {
 				id = r.Candidate.ID
 			}
-			row = append(row, strconv.Itoa(id), fmt.Sprintf("%.2f ms", r.JitterMS))
+			jitter := "--"
+			if r.Err == nil {
+				jitter = fmt.Sprintf("%.2f ms", r.JitterMS)
+			}
+			row = append(row, strconv.Itoa(id), jitter)
 		}
-		rows = append(rows, row)
+		rows = append(rows, displayRow{cells: row, sponsor: resultSponsor(r), status: status})
 	}
+
 	widths := make([]int, len(columns))
 	for i, c := range columns {
 		widths[i] = displayWidth(c.header)
 	}
 	for _, row := range rows {
-		for i, v := range row {
+		for i, v := range row.cells {
 			if w := displayWidth(v); w > widths[i] {
 				widths[i] = w
 			}
 		}
+		if row.sponsor != "" {
+			if w := displayWidth("└─ " + row.sponsor); w > widths[0] {
+				widths[0] = w
+			}
+		}
 	}
-	printTableRow(columns, widths, func(i int) string { return columns[i].header })
+
+	printStyledTableRow(columns, widths, func(i int) string { return columns[i].header }, func(int) string { return "1;96" }, useColor)
 	parts := make([]string, len(widths))
 	for i, w := range widths {
 		parts[i] = strings.Repeat("─", w)
 	}
-	fmt.Println(strings.Join(parts, "─┼─"))
+	fmt.Printf("%s%s%s\n", ansi(useColor, "2"), strings.Join(parts, "─┼─"), ansi(useColor, "0"))
+
 	for _, row := range rows {
-		printTableRow(columns, widths, func(i int) string { return row[i] })
-		fmt.Printf("%s└─ %s%s\n", strings.Repeat(" ", widths[0]+3), ansi(useColor, "2"), row[5]+ansi(useColor, "0"))
-	}
-	for _, r := range results {
-		if r.Err != nil {
-			fmt.Printf("%s- %s: %s%s\n", ansi(useColor, "2"), r.Target.Name, oneLine(r.Err.Error()), ansi(useColor, "0"))
+		printStyledTableRow(columns, widths, func(i int) string { return row.cells[i] }, func(i int) string {
+			switch i {
+			case 0:
+				return "1;97"
+			case 1:
+				return "1;33"
+			case 2:
+				return "1;92"
+			case 3:
+				return "1;94"
+			case 4:
+				if row.cells[i] == "N/A" || row.cells[i] == "--" {
+					return "2"
+				}
+				return "0;37"
+			case 5:
+				return "2"
+			case 6:
+				switch row.status {
+				case "OK":
+					return "1;92"
+				case "LỖI":
+					return "1;91"
+				default:
+					return "1;33"
+				}
+			default:
+				return "2"
+			}
+		}, useColor)
+		if row.sponsor != "" {
+			fmt.Printf("%s%s%s\n", ansi(useColor, "2"), padRight("└─ "+row.sponsor, widths[0]), ansi(useColor, "0"))
 		}
 	}
+
+	for _, r := range results {
+		if r.Err != nil {
+			fmt.Printf("%s└─%s %s%s:%s %s%s%s\n", ansi(useColor, "1;91"), ansi(useColor, "0"), ansi(useColor, "2"), r.Target.Name, ansi(useColor, "0"), ansi(useColor, "1;91"), resultErrorText(r, debug), ansi(useColor, "0"))
+		}
+	}
+}
+
+func printStyledTableRow(columns []tableColumn, widths []int, value func(int) string, color func(int) string, useColor bool) {
+	cells := make([]string, len(columns))
+	for i, column := range columns {
+		plain := value(i)
+		if column.right {
+			plain = padLeft(plain, widths[i])
+		} else {
+			plain = padRight(plain, widths[i])
+		}
+		cells[i] = ansi(useColor, color(i)) + plain + ansi(useColor, "0")
+	}
+	fmt.Println(strings.Join(cells, " | "))
 }
 
 func serverSponsorOnly(value string) string {
@@ -908,16 +1048,160 @@ func serverSponsorOnly(value string) string {
 	return value
 }
 
-func printTableRow(columns []tableColumn, widths []int, value func(int) string) {
-	cells := make([]string, len(columns))
-	for i, column := range columns {
-		if column.right {
-			cells[i] = padLeft(value(i), widths[i])
-		} else {
-			cells[i] = padRight(value(i), widths[i])
+func resultSponsor(r Result) string {
+	value := strings.TrimSpace(r.ActualSponsor)
+	if value == "" {
+		value = strings.TrimSpace(r.Candidate.Sponsor)
+	}
+	if value == "" && r.ActualServer != "" {
+		value = serverSponsorOnly(r.ActualServer)
+	}
+	return simplifySponsor(value)
+}
+
+func resultServerName(r Result) string {
+	value := strings.TrimSpace(r.ActualName)
+	if value == "" {
+		value = strings.TrimSpace(r.Candidate.Name)
+	}
+	return simplifyServerName(value)
+}
+
+func simplifySponsor(value string) string {
+	value = strings.TrimSpace(value)
+	replacements := []struct{ old, new string }{
+		{"CMHK Mobile Service", "CMHK Mobile"},
+		{"PT. Indonesia Comnets Plus", "Indonesia Comnets Plus"},
+	}
+	for _, replacement := range replacements {
+		if strings.EqualFold(value, replacement.old) {
+			value = replacement.new
+			break
 		}
 	}
-	fmt.Println(strings.Join(cells, " | "))
+	suffixes := []string{
+		", Inc.", ", Inc", " Inc.", " Inc", ", LLC", " LLC",
+		" Co., Ltd.", " Co., Ltd", " Co. Ltd.", " Co. Ltd",
+		" Company Limited", " Limited", " Ltd.", " Ltd",
+	}
+	for {
+		trimmed := value
+		for _, suffix := range suffixes {
+			if strings.HasSuffix(strings.ToLower(trimmed), strings.ToLower(suffix)) {
+				trimmed = strings.TrimSpace(trimmed[:len(trimmed)-len(suffix)])
+				trimmed = strings.TrimRight(trimmed, ",.- ")
+				break
+			}
+		}
+		if trimmed == value {
+			break
+		}
+		value = trimmed
+	}
+	return truncateRunes(value, 28)
+}
+
+func simplifyServerName(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.ReplaceAll(value, "Ho Chi Minh City", "Hồ Chí Minh")
+	value = strings.ReplaceAll(value, "Ha Noi", "Hà Nội")
+	value = strings.ReplaceAll(value, "Hanoi", "Hà Nội")
+	return truncateRunes(value, 20)
+}
+
+func resultErrorText(r Result, debug bool) string {
+	if debug && strings.TrimSpace(r.RawError) != "" {
+		return truncateRunes(oneLine(r.RawError), 220)
+	}
+	if r.Err == nil {
+		return ""
+	}
+	return cleanSpeedtestError(r.Err.Error())
+}
+
+func shortResultError(r Result, debug bool) string {
+	return truncateRunes(resultErrorText(r, debug), 100)
+}
+
+func cleanSpeedtestError(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "Không xác định được lỗi"
+	}
+	type logLine struct {
+		Message string `json:"message"`
+	}
+	candidates := make([]string, 0, 8)
+	scanner := bufio.NewScanner(strings.NewReader(raw))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "{") {
+			var item logLine
+			if json.Unmarshal([]byte(line), &item) == nil && strings.TrimSpace(item.Message) != "" {
+				candidates = append(candidates, strings.TrimSpace(item.Message))
+				continue
+			}
+		}
+		candidates = append(candidates, line)
+	}
+	if len(candidates) == 0 {
+		candidates = append(candidates, raw)
+	}
+
+	best := candidates[0]
+	bestScore := -1
+	for _, candidate := range candidates {
+		cleaned := cleanErrorPrefix(candidate)
+		lower := strings.ToLower(cleaned)
+		score := 0
+		switch {
+		case strings.Contains(lower, "timeout occurred in connect"):
+			score = 100
+		case strings.Contains(lower, "network unreachable"):
+			score = 95
+		case strings.Contains(lower, "no servers defined"):
+			score = 90
+		case strings.Contains(lower, "latency test failed"):
+			score = 80
+		case strings.Contains(lower, "cannot read"):
+			score = 50
+		case strings.Contains(lower, "error"):
+			score = 40
+		}
+		if score > bestScore {
+			best = cleaned
+			bestScore = score
+		}
+	}
+
+	lower := strings.ToLower(best)
+	switch {
+	case strings.Contains(lower, "timeout occurred in connect"):
+		return "Không thể kết nối máy chủ (timeout)"
+	case strings.Contains(lower, "network unreachable"):
+		return "Không có tuyến mạng tới máy chủ"
+	case strings.Contains(lower, "no servers defined"):
+		return "Máy chủ không còn khả dụng"
+	case strings.Contains(lower, "latency test failed"):
+		return "Kiểm tra độ trễ thất bại"
+	case strings.Contains(lower, "cannot read"):
+		return "Không nhận được dữ liệu từ máy chủ"
+	}
+	return truncateRunes(cleanErrorPrefix(best), 160)
+}
+
+func cleanErrorPrefix(value string) string {
+	value = strings.TrimSpace(value)
+	for _, prefix := range []string{"[error]", "Error:", "error:"} {
+		if strings.HasPrefix(strings.ToLower(value), strings.ToLower(prefix)) {
+			value = strings.TrimSpace(value[len(prefix):])
+		}
+	}
+	value = regexp.MustCompile(`^\[[0-9]+\]\s*`).ReplaceAllString(value, "")
+	return strings.TrimSpace(value)
 }
 
 func printCSV(results []Result) {
@@ -954,8 +1238,22 @@ func printCSV(results []Result) {
 	w.Flush()
 }
 
+func candidateDisplayLabel(candidate Candidate) string {
+	parts := make([]string, 0, 2)
+	if sponsor := simplifySponsor(candidate.Sponsor); sponsor != "" {
+		parts = append(parts, sponsor)
+	}
+	if name := simplifyServerName(candidate.Name); name != "" && !strings.EqualFold(name, simplifySponsor(candidate.Sponsor)) {
+		parts = append(parts, name)
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, " - ")
+	}
+	return "máy chủ dự phòng"
+}
+
 func candidateWithID(candidate Candidate) string {
-	label := candidateLabel(candidate)
+	label := candidateDisplayLabel(candidate)
 	if strings.HasPrefix(label, "ID ") {
 		return label
 	}

@@ -1,10 +1,10 @@
-# H2Speed 2.2
+# H2Speed 2.3
 
-Công cụ Go đo tốc độ nhiều tuyến bằng Ookla Speedtest CLI. Chương trình tự chọn máy chủ phù hợp với vị trí VPS, kiểm tra khả dụng trước và chỉ chạy download/upload tuần tự trên các máy hoạt động.
+Công cụ Go đo tốc độ nhiều tuyến bằng Ookla Speedtest CLI. H2Speed tự chọn máy chủ phù hợp với vị trí VPS, kiểm tra khả dụng trước, dùng cache cho các lần chạy sau và chỉ chạy download/upload tuần tự để tránh tranh băng thông.
 
 ## Cài đặt hoặc cập nhật
 
-Chạy một lệnh trên Ubuntu, Debian, CentOS, AlmaLinux, Rocky Linux, RHEL, Oracle Linux, Alpine hoặc openSUSE:
+Hỗ trợ Ubuntu, Debian, CentOS, AlmaLinux, Rocky Linux, RHEL, Oracle Linux, Alpine và openSUSE:
 
 ```bash
 bash <(curl -Ls https://raw.githubusercontent.com/DauDau432/H2Speed/main/install.sh)
@@ -16,103 +16,132 @@ Sau khi cài xong:
 h2speed
 ```
 
-Cùng một lệnh cài đặt được dùng cho cả máy mới và máy đã cài:
+Cập nhật về bản mới nhất:
 
-- Thành phần còn thiếu sẽ được cài.
-- Ookla Speedtest CLI đã có thì được giữ nguyên.
-- H2Speed đã đúng checksum thì không tải lại binary.
-- Có bản H2Speed mới thì tự cập nhật.
-- Cấu hình mặc định chưa bị sửa thì tự cập nhật.
-- Cấu hình đã tùy chỉnh được giữ nguyên; bản mới lưu tại `/etc/h2speed/servers.json.new`.
-- Toàn bộ đầu ra cài gói và tải file được ghi ẩn. Nếu có lỗi, script mới in phần nhật ký cần thiết.
+```bash
+h2speed --update
+```
+
+Bộ cài dùng chung cho máy mới và máy đã cài:
+
+- Chỉ cài dependency còn thiếu.
+- Giữ nguyên Ookla Speedtest CLI nếu đã có đúng bản.
+- So sánh checksum và chỉ tải H2Speed khi cần cập nhật.
+- Tự cập nhật cấu hình mặc định nếu người dùng chưa sửa.
+- Giữ cấu hình tùy chỉnh; bản mới được lưu tại `/etc/h2speed/servers.json.new`.
+- Cài đặt chạy âm thầm; chỉ in nhật ký chi tiết khi có lỗi.
 
 ## Cơ chế đo
 
-1. Lấy danh sách máy chủ gần VPS bằng Ookla CLI và API Speedtest.
-2. Với Viettel và FPT Việt Nam, lọc theo nhà mạng rồi ưu tiên máy gần VPS.
-3. Với Singapore, Đài Loan, Hong Kong, Nhật Bản và Mỹ, tìm máy gần tọa độ khu vực cần đo.
-4. Kiểm tra `Idle Latency` từng ứng viên.
-5. ID lỗi được bỏ qua và chuyển sang ứng viên dự phòng.
-6. Chạy download/upload lần lượt để các bài đo không tranh băng thông.
-7. In bảng kết quả căn thẳng cột.
-8. Lưu máy chủ đã chọn vào `/etc/h2speed/cache.json`; lần sau ưu tiên cache và chỉ dò lại khi máy cached lỗi.
+1. Đọc máy chủ đã chọn từ `/etc/h2speed/cache.json`.
+2. Kiểm tra máy cached trước; nếu còn hoạt động thì dùng ngay.
+3. Nếu cache lỗi, lấy danh sách máy chủ gần VPS bằng Ookla CLI và API Speedtest.
+4. Với Viettel và FPT Việt Nam, ưu tiên máy gần vị trí VPS.
+5. Với Singapore, Đài Loan, Hong Kong, Nhật Bản và Mỹ, tìm máy gần tọa độ khu vực cần đo.
+6. Chỉ chấp nhận máy hoàn thành phép đo `Idle Latency`.
+7. Chạy download/upload lần lượt từng điểm.
+8. In bảng căn thẳng cột, phân cấp màu và rút gọn tên nhà cung cấp.
 
-VPS Hà Nội thường chọn máy phía Bắc; VPS TP.HCM thường chọn máy phía Nam. Không cần dùng cấu hình riêng cho từng vùng.
+VPS Hà Nội thường chọn máy phía Bắc; VPS TP.HCM thường chọn máy phía Nam. Không cần tạo cấu hình riêng cho từng vùng.
+
+## Giao diện
+
+Thông tin chính được làm nổi bật:
+
+- Ping: vàng.
+- Download: xanh lá.
+- Upload: xanh dương.
+- Trạng thái thành công: xanh lá.
+- Lỗi: đỏ.
+- Tên máy chủ và thông tin phụ: màu tối.
+
+Tên nhà cung cấp hiển thị dạng cây:
+
+```text
+Hong Kong
+└─ CMHK Mobile
+```
+
+Lỗi Speedtest dạng JSON được chuyển thành thông báo ngắn trong chế độ thường. Dữ liệu gốc chỉ hiện khi bật `--debug`.
 
 ## Lệnh sử dụng
 
-Chạy cấu hình mặc định:
+Chạy kiểm tra:
 
 ```bash
 h2speed
 ```
 
-Chỉ định cấu hình khác:
+Cập nhật:
 
 ```bash
-h2speed -config /duong-dan/servers.json
-```
-
-Xuất CSV:
-
-```bash
-h2speed -csv > result.csv
-```
-
-Xem danh sách điểm đo:
-
-```bash
-h2speed -list
+h2speed --update
 ```
 
 Xem phiên bản:
 
 ```bash
-h2speed -version
+h2speed --version
+```
+
+Xem ID, jitter và lỗi kỹ thuật gốc:
+
+```bash
+h2speed --debug
+```
+
+Không dùng cache trong lần chạy hiện tại:
+
+```bash
+h2speed --no-cache
+```
+
+Tắt màu ANSI:
+
+```bash
+h2speed --no-color
+```
+
+Xuất CSV:
+
+```bash
+h2speed --csv > result.csv
+```
+
+Xem danh sách điểm đo:
+
+```bash
+h2speed --list
+```
+
+Chỉ định cấu hình khác:
+
+```bash
+h2speed --config /duong-dan/servers.json
 ```
 
 Điều chỉnh timeout:
 
 ```bash
 h2speed \
-  -probe-timeout 18s \
-  -discovery-timeout 12s \
-  -timeout 2m \
-  -pause 1s
+  --probe-timeout 18s \
+  --discovery-timeout 12s \
+  --timeout 2m \
+  --pause 1s
 ```
-
-## Cài từ source đã tải về
-
-```bash
-sudo bash install.sh
-```
-
-`install.sh` tự dùng binary trong thư mục `bin/`. Khi chạy trực tiếp từ GitHub, script tải đúng binary theo kiến trúc CPU.
-
-## Hệ điều hành và kiến trúc
-
-Trình quản lý gói hỗ trợ:
-
-- `apt`: Ubuntu, Debian.
-- `dnf` hoặc `yum`: CentOS, AlmaLinux, Rocky Linux, RHEL, Oracle Linux.
-- `apk`: Alpine Linux.
-- `zypper`: openSUSE.
-
-Binary H2Speed được build tĩnh cho:
-
-- x86_64/amd64.
-- ARM64/aarch64.
-- ARMv7/armhf.
-- i386/i686.
-
-Ookla Speedtest CLI được tải trực tiếp từ `install.speedtest.net`, không phụ thuộc kho Packagecloud và không bắt buộc Snap.
 
 ## Cấu hình
 
-Cấu hình mặc định được cài tại:
+Cấu hình mặc định:
 
 ```text
 /etc/h2speed/servers.json
+```
+
+Cache máy chủ:
+
+```text
+/etc/h2speed/cache.json
 ```
 
 Ví dụ điểm tự chọn Viettel gần VPS:
@@ -128,7 +157,25 @@ Ví dụ điểm tự chọn Viettel gần VPS:
 }
 ```
 
-Các biến cài đặt tùy chọn:
+## Hệ điều hành và kiến trúc
+
+Trình quản lý gói:
+
+- `apt`: Ubuntu, Debian.
+- `dnf` hoặc `yum`: CentOS, AlmaLinux, Rocky Linux, RHEL, Oracle Linux.
+- `apk`: Alpine Linux.
+- `zypper`: openSUSE.
+
+Binary tĩnh:
+
+- x86_64/amd64.
+- ARM64/aarch64.
+- ARMv7/armhf.
+- i386/i686.
+
+Ookla Speedtest CLI được tải trực tiếp từ `install.speedtest.net`, không phụ thuộc Packagecloud và không bắt buộc Snap.
+
+## Biến cài đặt
 
 ```bash
 H2_FORCE_SPEEDTEST=1 bash install.sh
@@ -153,12 +200,3 @@ sha256sum bin/h2speed-linux-* servers.json > SHA256SUMS
 ## Lưu ý giấy phép
 
 H2Speed gọi Ookla Speedtest CLI. Cần đọc và tuân thủ điều khoản sử dụng của Ookla, đặc biệt khi dùng cho mục đích thương mại hoặc phân phối cho bên thứ ba.
-
-
-## Cache và giao diện 2.2
-
-- Cache mặc định: `/etc/h2speed/cache.json`.
-- Bỏ cache cho một lần chạy: `h2speed -no-cache`.
-- Xem ID và jitter: `h2speed -debug`.
-- Tắt màu ANSI: `h2speed -no-color`.
-- Thời gian tổng được hiển thị dạng `3 phút 49 giây`.
