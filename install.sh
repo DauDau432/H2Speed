@@ -382,7 +382,7 @@ printf '\n%s==========================================%s\n' "$C_DIM" "$C_RESET"
 printf '              %s%sH2Speed 2.2.0%s\n' "$C_CYAN" "$C_BOLD" "$C_RESET"
 printf '%s==========================================%s\n\n' "$C_DIM" "$C_RESET"
 
-print_status 'Phụ thuộc hệ thống' "$DEP_STATUS"
+print_status 'Phụ thuộc hệ thống'  "$DEP_STATUS"
 print_status 'Speedtest CLI'       "$SPEEDTEST_STATUS"
 print_status 'H2Speed'             "$H2_STATUS"
 print_status 'Cấu hình'            "$CONFIG_STATUS"
